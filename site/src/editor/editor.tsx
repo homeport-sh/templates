@@ -22,6 +22,10 @@ interface EditedPage {
   shareImage: string
   css: string
   published: boolean
+  /** When it starts and stops showing, as ISO text; '' for none. */
+  publishAt: string
+  unpublishAt: string
+  noindex: boolean
   content: Content
 }
 /** The site's settings as the canvas shows them: the same CSS the site gets, its light or dark, its logo. */
@@ -40,7 +44,53 @@ interface Props {
   owner: boolean
 }
 // shareImage, css: a draft kept before pages had them has none
-type Settings = { title: string; slug: string; description: string; shareImage?: string; css?: string; published: boolean }
+// publishAt, unpublishAt, noindex: nor one kept before pages had dates
+type Settings = {
+  title: string
+  slug: string
+  description: string
+  shareImage?: string
+  css?: string
+  published: boolean
+  publishAt?: string
+  unpublishAt?: string
+  noindex?: boolean
+}
+
+/** 2026-12-20T09:00 in this browser's time zone, as an <input type="datetime-local"> shows it, from ISO text. */
+function local(iso: string): string {
+  const at = iso ? new Date(iso) : null
+  if (!at || Number.isNaN(at.getTime())) return ''
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}T${pad(at.getHours())}:${pad(at.getMinutes())}`
+}
+
+/** A moment the editor picks, in its own time zone; kept as ISO text, '' for none. */
+function momentField(label: string, help: string): Field {
+  return {
+    type: 'custom',
+    label,
+    render: ({ value, onChange }) => (
+      <label className="grid gap-2 text-sm">
+        <span className="font-medium">{label}</span>
+        <span className="flex gap-2">
+          <input
+            type="datetime-local"
+            value={local((value as string | undefined) ?? '')}
+            onChange={(event) => onChange(event.target.value ? new Date(event.target.value).toISOString() : '')}
+            className="min-w-0 flex-1 rounded-md border border-input bg-transparent px-3 py-1.5"
+          />
+          {value ? (
+            <button type="button" onClick={() => onChange('')} className="rounded-md px-2 text-muted-foreground underline underline-offset-4">
+              Clear
+            </button>
+          ) : null}
+        </span>
+        <span className="text-muted-foreground">{help}</span>
+      </label>
+    ),
+  }
+}
 
 function fieldFor(spec: FieldSpec, uploads: boolean): Field {
   switch (spec.type) {
@@ -114,6 +164,16 @@ function configOf(kinds: Record<string, BlockSpec>, uploads: boolean, preview: P
             { label: 'Only you', value: false },
           ],
         },
+        publishAt: momentField('Show from', 'Blank: as soon as it is for everyone.'),
+        unpublishAt: momentField('Stop showing at', 'Blank: it keeps showing.'),
+        noindex: {
+          type: 'radio',
+          label: 'Search engines',
+          options: [
+            { label: 'Can list it', value: false },
+            { label: 'Leave it out', value: true },
+          ],
+        },
       },
       // the frame src/site/look.tsx gives a page, so the canvas is the page
       render: ({ children }: { children: ReactNode }) => (
@@ -138,7 +198,7 @@ interface Saving {
   said: { text: string; bad?: boolean; discard?: boolean } | null
   saving: boolean
   edited: boolean
-  live: { slug: string; published: boolean }
+  live: { slug: string; published: boolean; showing?: boolean }
   save: (data: Data) => void
   discard: () => void
 }
@@ -160,7 +220,7 @@ function Actions() {
       <Link href="/admin/pages" className="rounded-md px-3 py-1.5 text-sm">
         Close
       </Link>
-      {live.published && (
+      {live.published && live.showing !== false && (
         <a href={live.slug === 'home' ? '/' : `/${live.slug}`} target="_blank" rel="noreferrer" className="rounded-md border px-3 py-1.5 text-sm">View</a>
       )}
       <Button onClick={() => save(data)} disabled={!edited || saving} loading={saving}>Save</Button>
@@ -202,10 +262,10 @@ export function Editor(props: Props) {
 
 /** The page, or the draft this browser kept for it: what Puck starts from. */
 function opening(page: EditedPage, owner: boolean) {
-  const { title, slug, description, shareImage, css, published } = page
+  const { title, slug, description, shareImage, css, published, publishAt, unpublishAt, noindex } = page
   // who may change the CSS is who is editing now, whatever a draft says
   const readOnly = { css: !owner }
-  const opened = { root: { props: { title, slug, description, shareImage, css, published }, readOnly }, content: page.content } as Data
+  const opened = { root: { props: { title, slug, description, shareImage, css, published, publishAt, unpublishAt, noindex }, readOnly }, content: page.content } as Data
   const draft = readDraft(localStorage, page.id, { root: { props: opened.root.props }, content: opened.content })
   if (!draft) return { opened, data: opened, version: page.version, said: null }
   const since = draft.version === page.version ? '' : ' The page has been saved somewhere else since.'
@@ -224,7 +284,7 @@ function Editing({ page, kinds, drawn, uploads, preview, owner }: Props) {
   const [config] = useState(() => configOf(kinds, uploads, preview))
   const [first] = useState(() => opening(page, owner))
   const { opened } = first
-  const [live, setLive] = useState({ version: first.version, slug: page.slug, published: page.published })
+  const [live, setLive] = useState<{ version: number; slug: string; published: boolean; showing?: boolean }>({ version: first.version, slug: page.slug, published: page.published })
   const [kept, setKept] = useState(() => written(opened))
   const [now, setNow] = useState(() => written(first.data))
   const [saving, setSaving] = useState(false)
@@ -242,17 +302,17 @@ function Editing({ page, kinds, drawn, uploads, preview, owner }: Props) {
   }
 
   async function save(data: Data) {
-    const { title, slug, description, shareImage, css, published } = data.root.props as unknown as Settings
+    const { title, slug, description, shareImage, css, published, publishAt, unpublishAt, noindex } = data.root.props as unknown as Settings
     setSaving(true)
     setSaid(null)
     try {
-      const answer = await savePage({ id: page.id, version: live.version, title, slug, description, shareImage: shareImage ?? '', css: css ?? '', published, content: data.content as Content })
+      const answer = await savePage({ id: page.id, version: live.version, title, slug, description, shareImage: shareImage ?? '', css: css ?? '', published, publishAt: publishAt ?? '', unpublishAt: unpublishAt ?? '', noindex: noindex ?? false, content: data.content as Content })
       const { saved, refused } = answer.data ?? {}
       if (saved) {
         dropDraft(localStorage, page.id)
         setLive(saved)
         setKept(written(data))
-        setSaid({ text: saved.published ? 'Saved and live' : 'Saved' })
+        setSaid({ text: saved.published ? (saved.showing ? 'Saved and live' : 'Saved, and shown between its dates') : 'Saved' })
       } else {
         const wrong = Object.values(answer.validationErrors ?? {}).flat()[0]
         setSaid({ text: refused ?? wrong ?? answer.serverError ?? 'Not saved. Try again.', bad: true })

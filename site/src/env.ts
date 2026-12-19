@@ -33,6 +33,9 @@ export const env = createEnv({
     AWS_PUBLIC_SECRET_ACCESS_KEY: z.string().optional(),
     // Where the bucket's files are served from.
     AWS_PUBLIC_URL: z.url().optional(),
+    // Tells homeport the schedule changed, so it drains it (src/site/schedule.ts)
+    // without waiting for its next look. homeport sets it.
+    HOMEPORT_QUEUE_KICK_URL: z.url().optional(),
   },
   clientPrefix: 'VITE_',
   client: {},

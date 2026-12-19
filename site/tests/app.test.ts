@@ -18,7 +18,8 @@ import { pageMetadata } from '../src/site/metadata'
 import { DEFAULTS, safeCss, saveSettings, siteSettings, themeCss, type Look } from '../src/site/settings'
 import { bucketOf } from '../src/site/storage'
 import { layouts } from '../src/site/layouts'
-import { createPage, deletePage, savePage, slugRefusal } from '../src/site/pages'
+import { copyPage, createPage, deletePage, savePage, slugRefusal, statusOf } from '../src/site/pages'
+import { runSchedule } from '../src/site/schedule'
 import { join } from '../src/site/signups'
 import { versions } from '../src/versions'
 import { homeportUser, strangerUser } from './homeport-user'
@@ -43,17 +44,21 @@ const signedIn = (token = homeportUser()) => ({ 'homeport-user': token })
 
 const hero = (heading: string) => [{ type: 'hero', props: { id: 'hero-1', eyebrow: '', heading, lead: '', align: 'left' } }]
 const draft = (slug: string, heading: string, published = true) => ({ slug, title: heading, description: '', shareImage: '', css: '', published, content: hero(heading) })
-/** Sends a page's sign-up form as a browser without JavaScript does, and gives back the page it answers with. */
-async function signUp(page: string, email: string) {
+/** Sends a page's first form as a browser without JavaScript does, and gives back the page it answers with. */
+async function send(page: string, typed: Record<string, string>) {
   const html = await app.markup(page)
   const form = html.slice(html.indexOf('<form'), html.indexOf('</form>'))
   const body = new FormData()
   for (const [, name, value = ''] of form.matchAll(/<input type="hidden" name="([^"]+)"(?: value="([^"]*)")?/g)) {
     body.append(name, value.replaceAll('&quot;', '"').replaceAll('&amp;', '&'))
   }
-  body.append('email', email)
+  for (const [name, value] of Object.entries(typed)) body.append(name, value)
   return await (await app.fetch(page, { method: 'POST', body })).text()
 }
+const signUp = (page: string, email: string) => send(page, { email })
+
+/** A moment this far from now. */
+const at = (ms: number) => new Date(Date.now() + ms)
 
 const owner = { id: 'u-1', name: 'Ada', email: 'ada@example.com', roles: ['owner'] }
 const member = { ...owner, id: 'u-2', roles: ['member'] }
@@ -147,7 +152,7 @@ describe('a page', () => {
 describe('the admin', () => {
   const pages = async () => {
     const [{ id }] = await db`select id from pages limit 1`
-    return ['/admin', '/admin/pages', '/admin/signups', '/admin/pages/new', `/admin/pages/${id}`, '/admin/signups/export', '/admin/settings']
+    return ['/admin', '/admin/pages', '/admin/signups', '/admin/messages', '/admin/pages/new', `/admin/pages/${id}`, '/admin/signups/export', '/admin/messages/export', '/admin/settings']
   }
 
   test('is closed without homeport saying who it is, on every page', async () => {
@@ -183,6 +188,8 @@ describe('the admin', () => {
         ['/admin/pages/new', 'Start from'],
         [`/admin/pages/${id}`, 'Small rockets'],
         ['/admin/signups/export', 'Email'],
+        ['/admin/messages', 'Messages'],
+        ['/admin/messages/export', 'Message'],
         ['/admin/settings', 'Custom CSS'],
       ]) {
         const res = await app.fetch(at, { headers })
@@ -538,5 +545,178 @@ describe('site settings', () => {
     await saveSettings(DEFAULTS, owner)
     await deleteImage(logoId)
     expect(await db`select 1 from images where id = ${logoId}`).toHaveLength(0)
+  })
+})
+
+describe('publishing on a date', () => {
+  const dated = (slug: string, publishAt: Date | null, unpublishAt: Date | null = null) => ({ ...draft(slug, slug), publishAt, unpublishAt })
+
+  test('a page is shown only between its dates', async () => {
+    const pages = await Promise.all([
+      createPage(dated('dates/past', at(-60_000))),
+      createPage(dated('dates/future', at(3_600_000))),
+      createPage(dated('dates/ended', at(-60_000), at(-1_000))),
+      createPage(dated('dates/ending', null, at(3_600_000))),
+    ])
+    for (const page of pages) if (!('page' in page)) throw new Error(page.refused)
+    const status = async (path: string) => [path, (await app.fetch(path)).status]
+    expect(await Promise.all(['/dates/past', '/dates/future', '/dates/ended', '/dates/ending'].map(status))).toEqual([
+      ['/dates/past', 200],
+      ['/dates/future', 404],
+      ['/dates/ended', 404],
+      ['/dates/ending', 200],
+    ])
+  })
+
+  test('an end before the start is refused', async () => {
+    expect(await createPage(dated('dates/backwards', at(60_000), at(1_000)))).toMatchObject({ field: 'unpublishAt' })
+  })
+
+  test("the drain shows a page whose date came, with no save, and tells homeport the next date", async () => {
+    await runSchedule({ log: () => {} }) // up to now: what the tests before made
+    const soon = await createPage(dated('dates/soon', at(1_500)))
+    if (!('page' in soon)) throw new Error(soon.refused)
+    const later = at(7_200_000)
+    await createPage(dated('dates/later', later))
+    expect((await app.fetch('/dates/soon')).status).toBe(404)
+
+    const lines: string[] = []
+    let counts = await runSchedule({ log: (line) => lines.push(line) })
+    expect(counts.processed).toBe(0)
+    expect(counts.nextDue).toBe(Math.floor(soon.page.publishAt!.getTime() / 1000))
+
+    await Bun.sleep(1_600)
+    counts = await runSchedule({ log: (line) => lines.push(line) })
+    expect(counts).toMatchObject({ processed: 1, failed: 0, waiting: 0 })
+    expect(lines.at(-1)).toMatch(/^homeport-queue: processed=1 failed=0 waiting=0 next_due=\d+$/)
+    expect(await app.markup('/dates/soon')).toContain('dates/soon')
+    // the page ending in an hour (the first test) comes before the one starting in two
+    expect(counts.nextDue).toBeLessThan(Math.floor(later.getTime() / 1000))
+
+    // each date is acted on once
+    expect((await runSchedule({ log: () => {} })).processed).toBe(0)
+  })
+
+  test('the admin says which pages show, wait for their date, have ended, or are drafts', () => {
+    const page = { published: true, publishAt: null, unpublishAt: null }
+    expect(statusOf(page)).toBe('Live')
+    expect(statusOf({ ...page, publishAt: at(60_000) })).toBe('Scheduled')
+    expect(statusOf({ ...page, unpublishAt: at(-60_000) })).toBe('Ended')
+    expect(statusOf({ ...page, published: false, publishAt: at(60_000) })).toBe('Draft')
+  })
+
+  test('a page can ask search engines to leave it out', () => {
+    const page = { slug: 'secret', title: 'Secret', description: '', shareImage: '', noindex: true }
+    expect(pageMetadata(page, DEFAULTS)).toMatchObject({ robots: { index: false } })
+    expect(pageMetadata({ ...page, noindex: false }, DEFAULTS)).not.toHaveProperty('robots')
+  })
+
+  test('homeport drains the schedule on demand', async () => {
+    const yaml = await Bun.file('homeport.yaml').text()
+    expect(yaml).toMatch(/^queue:\n {2}drain: queue:drain$/m)
+  })
+})
+
+describe('duplicating a page', () => {
+  test('copies its blocks and looks as an unpublished draft at a new address, without its dates', async () => {
+    const result = await createPage({ ...draft('layouts/launch', 'Launch'), css: '.x{color:red}', noindex: true, publishAt: new Date(Date.now() + 60_000) })
+    if (!('page' in result)) throw new Error(result.refused)
+    const copy = await copyPage(result.page.id, { title: 'Launch two', slug: 'launch-two' })
+    if (!('page' in copy)) throw new Error(copy.refused)
+    expect(copy.page).toMatchObject({ title: 'Launch two', slug: 'launch-two', published: false, publishAt: null, unpublishAt: null, css: '.x{color:red}', noindex: true })
+    expect(copy.page.content).toEqual(result.page.content)
+    expect(copy.page.id).not.toBe(result.page.id)
+  })
+
+  test('refuses a taken or bad address, and a page that is gone', async () => {
+    const [page] = await db`select id from pages where slug = 'layouts/launch'`
+    expect(await copyPage(page.id, { title: 'Again', slug: 'launch-two' })).toMatchObject({ field: 'slug' })
+    expect(await copyPage(page.id, { title: 'Again', slug: 'admin' })).toMatchObject({ field: 'slug' })
+    expect(await copyPage('00000000-0000-0000-0000-000000000000', { title: 'Again', slug: 'fresh' })).toMatchObject({ refused: expect.stringContaining('deleted') })
+  })
+})
+
+describe('the blog', () => {
+  // posts are the pages under blog/, dated by when they start showing
+  const post = (n: number, extra: object = {}) => createPage({ ...draft(`blog/post-${n}`, `Post ${n}`), publishAt: new Date(Date.UTC(2026, 0, n)), ...extra })
+
+  beforeAll(async () => {
+    for (let n = 1; n <= 11; n++) await post(n)
+    await post(20, { published: false })
+    await post(21, { publishAt: at(3_600_000) })
+    await post(22, { publishAt: null, unpublishAt: at(-1_000) })
+    await post(23, { noindex: true, publishAt: new Date(Date.UTC(2025, 0, 1)) })
+    await createPage(draft('not-a-post', 'Not a post'))
+  })
+
+  const listed = (html: string) => [...html.matchAll(/href="\/(blog\/post-\d+)"/g)].map(([, slug]) => slug)
+
+  test('/blog lists the posts that show, newest first, ten to a page', async () => {
+    expect(listed(await app.markup('/blog'))).toEqual(['blog/post-11', 'blog/post-10', 'blog/post-9', 'blog/post-8', 'blog/post-7', 'blog/post-6', 'blog/post-5', 'blog/post-4', 'blog/post-3', 'blog/post-2'])
+    const second = await app.markup('/blog?page=2')
+    expect(listed(second)).toEqual(['blog/post-1', 'blog/post-23'])
+    expect(second).toContain('href="/blog"')
+    expect((await app.fetch('/blog?page=9')).status).toBe(404)
+  })
+
+  test('a post that starts showing joins the list when the schedule drains, with no save', async () => {
+    const soon = await createPage({ ...draft('blog/post-30', 'Post 30'), publishAt: at(1_500) })
+    if (!('page' in soon)) throw new Error(soon.refused)
+    expect(listed(await app.markup('/blog'))).not.toContain('blog/post-30')
+    await Bun.sleep(1_600)
+    await runSchedule({ log: () => {} })
+    expect(listed(await app.markup('/blog'))[0]).toBe('blog/post-30')
+  })
+
+  test('/blog itself is the list, not a page', () => {
+    expect(slugRefusal('blog')).toContain('/blog')
+    expect(slugRefusal('blog/hello')).toBeNull()
+  })
+
+  test('the feed has the posts that show, with absolute links', async () => {
+    const response = await app.fetch('/blog/rss.xml')
+    expect(response.headers.get('content-type')).toContain('xml')
+    const xml = await response.text()
+    expect(xml).toContain('<link>https://acme.example/blog/post-11</link>')
+    expect(xml).toContain('<title>Post 11</title>')
+    expect(xml).not.toContain('post-20<')
+    expect(xml).not.toContain('post-21<')
+  })
+
+  test('the sitemap lists the pages that show and may be listed', async () => {
+    const xml = await (await app.fetch('/sitemap.xml')).text()
+    expect(xml).toContain('<loc>https://acme.example/blog/post-11</loc>')
+    expect(xml).toContain('<loc>https://acme.example/blog</loc>')
+    expect(xml).toContain('<loc>https://acme.example/not-a-post</loc>')
+    for (const hidden of ['post-20', 'post-21', 'post-22', 'post-23']) expect(xml).not.toContain(`/blog/${hidden}<`)
+  })
+})
+
+describe('the contact form', () => {
+  const contact = (done = '') => [{ type: 'contact', props: { id: 'c', heading: 'Write to us', note: '', done } }]
+
+  test('keeps what a visitor sends, for the admin to read', async () => {
+    const result = await createPage({ ...draft('contact', 'Contact'), content: contact() })
+    if (!('page' in result)) throw new Error(result.refused)
+    const answer = await send('/contact', { name: 'Grace', email: 'Grace@Example.com', message: 'Do you ship to the moon?' })
+    expect(answer).toContain('we will reply')
+    const [kept] = await db`select name, email, message from messages where message = 'Do you ship to the moon?'`
+    expect(kept).toEqual({ name: 'Grace', email: 'grace@example.com', message: 'Do you ship to the moon?' })
+    const list = await (await app.fetch('/admin/messages', { headers: signedIn() })).text()
+    expect(list).toContain('Do you ship to the moon?')
+  })
+
+  test('says its own thanks when the block has one', async () => {
+    const result = await createPage({ ...draft('contact-own', 'Contact'), content: contact('Got it, Ada answers on Mondays.') })
+    if (!('page' in result)) throw new Error(result.refused)
+    expect(await send('/contact-own', { name: 'Linus', email: 'linus@example.com', message: 'Hello' })).toContain('Ada answers on Mondays')
+  })
+
+  test('refuses an empty message or a bad email, and keeps nothing', async () => {
+    const [{ count: before }] = await db`select count(*)::int as count from messages`
+    await send('/contact', { name: 'X', email: 'not an email', message: 'Hi' })
+    await send('/contact', { name: 'X', email: 'x@example.com', message: '' })
+    const [{ count: after }] = await db`select count(*)::int as count from messages`
+    expect(after).toBe(before)
   })
 })

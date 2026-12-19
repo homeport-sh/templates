@@ -22,8 +22,8 @@
     "@fontsource-variable/source-serif-4": "^5.3.2",
     "@fontsource/instrument-serif": "^5.3.0",
     "@puckeditor/core": "0.24.3",
-    "@rsc-kit/core": "0.63.0",
-    "@rsc-kit/press": "0.63.0",
+    "@rsc-kit/core": "0.64.0",
+    "@rsc-kit/press": "0.64.0",
     "@t3-oss/env-core": "^0.13.0",
     "drizzle-orm": "1.0.0-rc.5-ab785fc",
     "lucide-react": "^1.93.0",
@@ -32,7 +32,7 @@
     "zod": "^4.0.0"
   },
   "devDependencies": {
-    "@rsc-kit/mcp": "0.63.0",
+    "@rsc-kit/mcp": "0.64.0",
     "@tailwindcss/vite": "^4.0.0",
     "@types/bun": "^1.4.0",
     "@types/react": "^19.2.18",
@@ -44,7 +44,7 @@
     "oxc-transform-react": "latest",
     "oxlint": "^1.81.0",
     "oxlint-tsgolint": "^7.0.2003",
-    "rsc-kit": "0.63.0",
+    "rsc-kit": "0.64.0",
     "tailwindcss": "^4.0.0",
     "typescript": "^7.0.2",
     "vite": "^8.1.5"

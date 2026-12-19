@@ -1,18 +1,23 @@
-import { and, eq, sql } from 'drizzle-orm'
+import { and, eq, gt, isNull, lte, or, sql } from 'drizzle-orm'
 import { cache } from '@rsc-kit/core/cache'
 import { changed } from '@rsc-kit/core/changed'
 import type { Member } from '@/auth'
 import type { Content } from '@/blocks/spec'
 import { database } from '@/db'
 import { pages, type Page } from '@/db/schema'
+import { kick } from './schedule'
 
 /** The page served at /. */
 export const HOME = 'home'
 export const SLUG = /^[a-z0-9-]+(\/[a-z0-9-]+)*$/
 /** Addresses the app answers itself. */
 const TAKEN = new Set(['admin', 'api'])
+/** The posts are the pages under blog/; /blog itself lists them (src/app/blog). */
+export const BLOG = 'blog'
 
-const tag = (slug: string) => `page:${slug}`
+export const tag = (slug: string) => `page:${slug}`
+/** Kept answers a page is in: its own, the sitemap's, and the blog's when it is a post. */
+export const tagsOf = (slug: string) => [tag(slug), 'sitemap', ...(slug.startsWith(`${BLOG}/`) ? [BLOG] : [])]
 export const addressOf = (slug: string) => (slug === HOME ? '/' : `/${slug}`)
 
 /** A share card must be absolute: an https address, as the bucket's are. */
@@ -23,8 +28,50 @@ const shareImageRefusal = (url: string) =>
 export function slugRefusal(slug: string): string | null {
   if (slug.length > 200 || !SLUG.test(slug)) return 'Lowercase letters, digits and dashes, with / between parts: pricing/teams.'
   if (TAKEN.has(slug.split('/')[0])) return `/${slug.split('/')[0]} is used by the site itself.`
+  if (slug === BLOG) return '/blog lists the posts: a post goes under it, as blog/hello.'
   return null
 }
+
+/**
+ * Whether a visitor is shown a page now: published, and between its dates.
+ * Asked after the cache, so a page is shown from its date and not when a
+ * kept answer runs out; the edge's copy is dropped at the date by the
+ * schedule's drain (schedule.ts).
+ */
+export function isLive(page: Pick<Page, 'published' | 'publishAt' | 'unpublishAt'>, now = new Date()): boolean {
+  // a kept page's dates come back from the cache as text
+  const time = (at: Date | string | null) => (at ? new Date(at).getTime() : null)
+  const from = time(page.publishAt)
+  const until = time(page.unpublishAt)
+  return page.published && (from === null || from <= now.getTime()) && (until === null || until > now.getTime())
+}
+
+/** What the admin's list says of a page. */
+export function statusOf(page: Pick<Page, 'published' | 'publishAt' | 'unpublishAt'>, now = new Date()): 'Live' | 'Scheduled' | 'Ended' | 'Draft' {
+  if (!page.published) return 'Draft'
+  if (isLive(page, now)) return 'Live'
+  return page.publishAt && new Date(page.publishAt) > now ? 'Scheduled' : 'Ended'
+}
+
+/** The pages a visitor is shown now, for a query: published, and between their dates. */
+export const showing = and(
+  eq(pages.published, true),
+  or(isNull(pages.publishAt), lte(pages.publishAt, sql`now()`)),
+  or(isNull(pages.unpublishAt), gt(pages.unpublishAt, sql`now()`)),
+)
+
+/** What the sitemap lists: the pages shown now that search engines may list. */
+export const listedPages = cache(
+  async () => {
+    const rows = await database()
+      .select({ slug: pages.slug, updatedAt: pages.updatedAt })
+      .from(pages)
+      .where(and(showing, eq(pages.noindex, false)))
+      .orderBy(pages.slug)
+    return rows.map(({ slug, updatedAt }) => ({ slug, updatedAt: updatedAt.toISOString() }))
+  },
+  { key: 'pages.listed', revalidate: 3600, tags: () => ['sitemap'] },
+)
 
 const bySlug = cache(
   async (slug: string): Promise<Page | null> =>
@@ -36,7 +83,9 @@ const bySlug = cache(
 export async function pageAt(path: string): Promise<Page | null> {
   if (path === HOME) return null // it lives at /, not also at /home
   const slug = path === '' ? HOME : path
-  return slugRefusal(slug) ? null : bySlug(slug)
+  if (slugRefusal(slug)) return null
+  const page = await bySlug(slug)
+  return page && isLive(page) ? page : null
 }
 
 export async function pageById(id: string): Promise<Page | null> {
@@ -53,11 +102,25 @@ export interface Draft {
   /** The owner's CSS for this page alone, shown after the site's. */
   css: string
   published: boolean
+  /** Shown from then on, once published; null: at once. */
+  publishAt?: Date | null
+  /** No longer shown from then on; null: never ends. */
+  unpublishAt?: Date | null
+  /** Search engines are asked to leave it out. */
+  noindex?: boolean
   content: Content
 }
 
 /** A page, or what was wrong with it. */
-export type Saved = { page: Page } | { refused: string; field?: 'slug' | 'shareImage' | 'css' }
+export type Saved = { page: Page } | { refused: string; field?: 'slug' | 'shareImage' | 'css' | 'unpublishAt' }
+
+const datesRefusal = ({ publishAt, unpublishAt }: Draft) =>
+  publishAt && unpublishAt && unpublishAt <= publishAt ? { refused: 'It has to stop showing after it starts.', field: 'unpublishAt' as const } : null
+
+/** homeport drains the schedule soon, rather than at its next look, when a page has a date. */
+async function scheduled(page: Page): Promise<void> {
+  if (page.publishAt || page.unpublishAt) await kick()
+}
 
 const taken = (slug: string) => ({ refused: `Another page is already at ${addressOf(slug)}.`, field: 'slug' as const })
 const isUniqueViolation = (error: unknown): boolean =>
@@ -68,9 +131,12 @@ export async function createPage(draft: Draft): Promise<Saved> {
   if (refusal) return { refused: refusal, field: 'slug' }
   const badImage = shareImageRefusal(draft.shareImage)
   if (badImage) return badImage
+  const badDates = datesRefusal(draft)
+  if (badDates) return badDates
   const [page] = await database().insert(pages).values(draft).onConflictDoNothing({ target: pages.slug }).returning()
   if (!page) return taken(draft.slug)
-  await changed(tag(page.slug))
+  await changed(...tagsOf(page.slug))
+  await scheduled(page)
   return { page }
 }
 
@@ -84,6 +150,8 @@ export async function savePage(id: string, version: number, draft: Draft, by: Me
   if (refusal) return { refused: refusal, field: 'slug' }
   const badImage = shareImageRefusal(draft.shareImage)
   if (badImage) return badImage
+  const badDates = datesRefusal(draft)
+  if (badDates) return badDates
   const before = await pageById(id)
   if (!before) return { refused: 'This page was deleted.' }
   if (draft.css !== before.css && !by.roles.includes('owner')) {
@@ -102,11 +170,24 @@ export async function savePage(id: string, version: number, draft: Draft, by: Me
   }
   if (!page) return { refused: 'This page was saved somewhere else since you opened it. Reload to see that version.' }
   // The address it had and the one it has: the old one must stop answering.
-  await changed(...new Set([tag(before.slug), tag(page.slug)]))
+  await changed(...new Set([...tagsOf(before.slug), ...tagsOf(page.slug)]))
+  await scheduled(page)
   return { page }
+}
+
+/**
+ * A copy of a page to start another from: its blocks, look and CSS, at its
+ * own address, unpublished and without dates. Keeping a few unpublished
+ * pages to copy is how a site has layouts of its own.
+ */
+export async function copyPage(id: string, to: { title: string; slug: string }): Promise<Saved> {
+  const from = await pageById(id)
+  if (!from) return { refused: 'This page was deleted.' }
+  const { description, shareImage, css, noindex, content } = from
+  return createPage({ ...to, description, shareImage, css, noindex, content, published: false, publishAt: null, unpublishAt: null })
 }
 
 export async function deletePage(id: string): Promise<void> {
   const [gone] = await database().delete(pages).where(eq(pages.id, id)).returning()
-  if (gone) await changed(tag(gone.slug))
+  if (gone) await changed(...tagsOf(gone.slug))
 }

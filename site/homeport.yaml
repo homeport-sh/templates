@@ -15,6 +15,12 @@ template:
       help: One line under the heading.
       optional: true
 
+# Pages with a date: homeport runs `./app queue:drain` after a save and at
+# the next date it reports, so the edge drops a page's copy when it starts
+# or stops showing (src/site/schedule.ts). Nothing runs in between.
+queue:
+  drain: queue:drain
+
 # The admin opens to this app's homeport team alone: homeport signs them in
 # and tells the app who they are (Homeport-User, checked in src/auth.ts).
 protect:

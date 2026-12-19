@@ -6,9 +6,11 @@ import { check, Drawn } from '@/blocks'
 import { database } from '@/db'
 import { images } from '@/db/schema'
 import { css } from '@/site/look-options'
-import { savePage as save } from '@/site/pages'
+import { isLive, savePage as save } from '@/site/pages'
 import { bucket, hasBucket } from '@/site/storage'
 import { ownerClient } from './client'
+
+const moment = z.union([z.iso.datetime({ offset: true }), z.literal('')]).transform((at) => (at ? new Date(at) : null))
 
 const props = z.object({ id: z.string().min(1).max(200) }).catchall(z.unknown())
 
@@ -28,6 +30,10 @@ export const savePage = ownerClient
       css,
       slug: z.string().trim(),
       published: z.boolean(),
+      // ISO, as the browser picked it in its own time zone; '' for none
+      publishAt: moment,
+      unpublishAt: moment,
+      noindex: z.boolean(),
       content: z.array(z.object({ type: z.string().max(60), props })).max(300),
     }),
   )
@@ -37,7 +43,7 @@ export const savePage = ownerClient
     const saved = await save(id, version, { ...page, content: checked.content }, ctx.user)
     if ('refused' in saved) return { refused: saved.refused, field: saved.field }
     const { version: now, slug, published } = saved.page
-    return { saved: { version: now, slug, published } }
+    return { saved: { version: now, slug, published, showing: isLive(saved.page) } }
   })
 
 /** Where the browser sends an image, straight to the bucket. */

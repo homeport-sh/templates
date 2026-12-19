@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react'
 import * as z from 'zod'
+import { contact } from '@/forms/contact'
 import { signup } from '@/forms/signup'
 import { href, imageSrc } from '@/lib/href'
 import type { BlockOnPage, BlockSpec, Content, FieldSpec } from './spec'
@@ -180,6 +181,26 @@ export const blocks: Record<string, AnyBlock> = {
         <div className="max-w-md">
           {heading && <h2 className="mb-4 font-medium">{heading}</h2>}
           <signup.Form {...(done ? { done } : {})} />
+          {note && <p className="mt-3 text-sm text-muted-foreground">{note}</p>}
+        </div>
+      </section>
+    ),
+  }),
+  contact: block({
+    label: 'Contact form',
+    group: 'Actions',
+    schema: z.object({ heading: line(120), note: line(300), done: line(300) }),
+    fields: {
+      heading: { type: 'text', label: 'Heading' },
+      note: { type: 'text', label: 'Line below the form' },
+      done: { type: 'text', label: 'Thank-you message (blank: the usual one)' },
+    },
+    start: { heading: 'Get in touch', note: 'Messages arrive in the admin, under Messages.', done: '' },
+    draw: ({ heading, note, done }) => (
+      <section id="contact" className={`${wide} py-8`}>
+        <div className="max-w-md">
+          {heading && <h2 className="mb-4 font-medium">{heading}</h2>}
+          <contact.Form {...(done ? { done } : {})} />
           {note && <p className="mt-3 text-sm text-muted-foreground">{note}</p>}
         </div>
       </section>

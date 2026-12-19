@@ -35,11 +35,12 @@ async function Loaded({ params }: Props) {
     .filter(({ type }) => Object.hasOwn(kinds, type))
     .map(({ type, props }) => ({ key: drawingKey(type, kinds[type], props), ui: <Drawn type={type} props={props} /> }))
 
-  const { id, version, slug, title, description, shareImage, css, published, content } = page
+  const { id, version, slug, title, description, shareImage, css, published, noindex, content } = page
+  const iso = (at: Date | null) => (at ? at.toISOString() : '')
   const preview = { css: [themeCss(look), safeCss(look.css)].filter(Boolean).join('\n'), scheme: look.scheme, logo: look.logo }
   return (
     <Editor
-      page={{ id, version, slug, title, description, shareImage, css, published, content }}
+      page={{ id, version, slug, title, description, shareImage, css, published, publishAt: iso(page.publishAt), unpublishAt: iso(page.unpublishAt), noindex, content }}
       kinds={kinds}
       drawn={drawn}
       uploads={hasBucket()}

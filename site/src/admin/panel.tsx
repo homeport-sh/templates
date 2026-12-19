@@ -1,5 +1,5 @@
 import { eq } from 'drizzle-orm'
-import { FileText, Image as ImageIcon, Mail, Palette } from 'lucide-react'
+import { FileText, Image as ImageIcon, Inbox, Mail, Palette } from 'lucide-react'
 import * as z from 'zod'
 import { fieldErrors } from '@rsc-kit/core/action'
 import Link from '@rsc-kit/core/Link'
@@ -9,11 +9,11 @@ import { definePanel } from '@rsc-kit/press/admin'
 import { shadcn } from '@rsc-kit/press/shadcn'
 import { currentUser, SIGN_OUT } from '@/auth'
 import { database } from '@/db'
-import { images, pages, signups, type Image, type Page, type Signup } from '@/db/schema'
+import { images, messages, pages, signups, type Image, type Message, type Page, type Signup } from '@/db/schema'
 import { env } from '@/env'
 import { deleteImage } from '@/site/images'
 import { layouts, type Layout } from '@/site/layouts'
-import { addressOf, createPage, deletePage, pageById, savePage, type Saved } from '@/site/pages'
+import { addressOf, copyPage, createPage, deletePage, pageById, savePage, statusOf, type Saved } from '@/site/pages'
 import { bucket, hasBucket, IMAGES, LARGEST } from '@/site/storage'
 import { ImageUpload } from './image-upload'
 import { rows } from './rows'
@@ -40,7 +40,7 @@ const pagesResource = defineResource<Page>()({
       .sortable()
       .cell((_, row) => <Link href={editorOf(row)} className="underline-offset-4 hover:underline">{row.title}</Link>),
     col.text('slug').label('Address').searchable().sortable().cell((_, row) => addressOf(row.slug)),
-    col.boolean('published').sortable(),
+    col.text('published').label('Status').sortable().cell((_, row) => statusOf(row)),
     col.date('updatedAt').label('Last saved').sortable(),
   ],
   form: z.object({
@@ -52,6 +52,22 @@ const pagesResource = defineResource<Page>()({
     slug: { label: 'Address', description: 'Without the leading slash: about, or pricing/teams. home is the front page.' },
     layout: { label: 'Start from', options: layoutNames.map((value) => ({ value, label: layouts[value].label })) },
   },
+  // A copy to start another page from: keep a few unpublished ones as layouts.
+  rowActions: [
+    {
+      name: 'duplicate',
+      label: 'Duplicate',
+      input: z.object({ title: z.string().trim().min(1).max(200), slug: z.string().trim().min(1).max(200) }),
+      fields: { slug: { label: 'Address', description: 'Without the leading slash. The copy starts unpublished.' } },
+      describe: (row: Page) => `A copy of ${row.title}, with its blocks and look.`,
+      values: (row: Page) => ({ title: `${row.title} (copy)`, slug: `${row.slug}-copy` }),
+      run: async (row: Page, _context, input: { title: string; slug: string }) => {
+        const copy = await copyPage(row.id, input)
+        if ('refused' in copy) return fieldErrors({ [copy.field === 'slug' ? 'slug' : 'title']: copy.refused })
+        return `Copied to ${addressOf(copy.page.slug)}, unpublished.`
+      },
+    },
+  ],
   source: {
     ...rows<Page>(pages),
     // Straight into the editor: a page that was only named is not finished.
@@ -90,6 +106,31 @@ const signupsResource = defineResource<Signup>()({
   },
 })
 
+const messagesResource = defineResource<Message>()({
+  name: 'messages',
+  key: 'id',
+  title: 'name',
+  icon: Inbox,
+  description: 'What visitors sent with a contact form. Reply to them by email.',
+  table: (col) => [
+    col.text('name').searchable().sortable(),
+    col.text('email').searchable().sortable().cell((_, row) => <a href={`mailto:${row.email}`} className="underline-offset-4 hover:underline">{row.email}</a>),
+    col.text('message').searchable(),
+    col.date('createdAt').label('Sent').sortable(),
+  ],
+  form: z.object({ name: z.string(), email: z.email(), message: z.string() }),
+  can: { create: false, update: false },
+  export: true,
+  source: {
+    ...rows<Message>(messages),
+    create: () => Promise.reject(new Error('messages come from the site')),
+    update: () => Promise.reject(new Error('messages come from the site')),
+    delete: async (id) => {
+      await database().delete(messages).where(eq(messages.id, id))
+    },
+  },
+})
+
 const imagesResource = defineResource<Image>()({
   name: 'images',
   key: 'id',
@@ -115,7 +156,7 @@ const imagesResource = defineResource<Image>()({
 export const panel = definePanel({
   path: '/admin',
   title: env.SITE_TITLE ?? 'Site',
-  resources: [pagesResource, signupsResource, imagesResource],
+  resources: [pagesResource, signupsResource, messagesResource, imagesResource],
   // the look of the whole site: src/app/admin/settings/page.tsx
   nav: [{ label: 'Site settings', href: 'settings', icon: Palette }],
   theme: shadcn,

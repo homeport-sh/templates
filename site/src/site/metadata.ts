@@ -9,7 +9,7 @@ import { addressOf } from './pages'
  * favicon, and its own address - relative: the root layout's metadataBase
  * (APP_URL) makes it whole.
  */
-export function pageMetadata(page: Pick<Page, 'title' | 'description' | 'shareImage' | 'slug'>, look: Look): Metadata {
+export function pageMetadata(page: Pick<Page, 'title' | 'description' | 'shareImage' | 'slug'> & { noindex?: boolean }, look: Look): Metadata {
   const description = page.description || undefined
   const image = page.shareImage || look.shareImage
   const images = image ? [image] : undefined
@@ -27,5 +27,6 @@ export function pageMetadata(page: Pick<Page, 'title' | 'description' | 'shareIm
       url: addressOf(page.slug),
     },
     twitter: { card: images ? 'summary_large_image' : 'summary', title: page.title, description, images },
+    ...(page.noindex ? { robots: { index: false } } : {}),
   }
 }
