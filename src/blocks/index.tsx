@@ -404,6 +404,36 @@ export function specs(): Record<string, BlockSpec> {
   )
 }
 
+/** The first name in there that no field has, in a list's items too. */
+function undeclared(fields: Record<string, FieldSpec>, data: Record<string, unknown>): string | null {
+  for (const [name, value] of Object.entries(data)) {
+    if (!Object.hasOwn(fields, name)) return `has no field "${name}". Its fields: ${Object.keys(fields).join(', ')}.`
+    const field = fields[name]
+    if (field.type !== 'list' || !Array.isArray(value)) continue
+    for (const item of value) {
+      const why = item && typeof item === 'object' ? undeclared(field.fields, item as Record<string, unknown>) : null
+      if (why) return `${name} ${why}`
+    }
+  }
+  return null
+}
+
+/**
+ * What is wrong with a block, for a program that wrote it, or null. A field
+ * that doesn't exist is said here, where check() below drops it: a program
+ * would never learn its words are not on the page.
+ */
+export function whyRefused(type: string, data: Record<string, unknown>): string | null {
+  const found = Object.hasOwn(blocks, type) ? blocks[type] : undefined
+  if (!found) return `there is no block "${type}". There are: ${Object.keys(blocks).join(', ')}.`
+  const why = undeclared(found.fields, data)
+  if (why) return `${type} ${why}`
+  const checked = found.schema.safeParse(data)
+  if (checked.success) return null
+  const { path, message } = checked.error.issues[0]
+  return `${type} ${path.join('.')}: ${message}`
+}
+
 /**
  * A page's blocks, checked by their own schemas: what nobody declared is
  * dropped. The type of the first one refused, or the blocks.

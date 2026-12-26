@@ -17,6 +17,7 @@ interface Claims {
   name?: string
   roles?: string[]
   exp?: number
+  via?: string
 }
 
 /** A Homeport-User token: by default a team member's, good for a minute. */

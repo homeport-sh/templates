@@ -1,4 +1,4 @@
-import { CopyObjectCommand, DeleteObjectCommand, GetObjectCommand, S3Client, S3ServiceException } from '@aws-sdk/client-s3'
+import { CopyObjectCommand, DeleteObjectCommand, GetObjectCommand, PutObjectCommand, S3Client, S3ServiceException } from '@aws-sdk/client-s3'
 import { ActionValidationError } from '@rsc-kit/core/action'
 import { acceptsStored, sniff, type Storage } from '@rsc-kit/press'
 import { env } from '@/env'
@@ -42,6 +42,17 @@ const s3 = () => {
 }
 
 const base = () => conf()!.url
+const FOR_GOOD = 'public, max-age=31536000, immutable'
+
+/** Keeps a picture the app has in hand, and answers its address - or null: it isn't one. */
+export async function keepPicture(bytes: Uint8Array<ArrayBuffer>): Promise<string | null> {
+  const start = new Blob([bytes.subarray(0, 64)])
+  const type = await sniff(start)
+  if (!type || bytes.length > LARGEST || !(await acceptsStored(IMAGES, start))) return null
+  const key = `uploads/${crypto.randomUUID()}`
+  await s3().send(new PutObjectCommand({ Bucket: conf()!.bucket, Key: key, Body: bytes, ContentType: type, CacheControl: FOR_GOOD }))
+  return `${base()}/${key}`
+}
 
 export const bucket = {
   presign() {
@@ -76,7 +87,7 @@ export const bucket = {
           CopySourceIfMatch: sent.ETag,
           MetadataDirective: 'REPLACE',
           ContentType: (await sniff(start)) ?? 'application/octet-stream',
-          CacheControl: 'public, max-age=31536000, immutable',
+          CacheControl: FOR_GOOD,
         }),
       )
     } catch (error) {

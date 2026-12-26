@@ -6,7 +6,7 @@ import { Previewed } from '@/admin/previewed'
 import { When } from '@/admin/when'
 import { discardWaiting, putLive } from '@/server/editor'
 import { pageById } from '@/site/pages'
-import { waitingFor } from '@/site/waiting'
+import { besidesTheLook, waitingFor } from '@/site/waiting'
 
 type Props = { params: Promise<{ id: string }> }
 
@@ -24,6 +24,7 @@ async function Loaded({ params }: Props) {
   const page = await pageById((await params).id)
   const held = page && (await waitingFor(page.id))
   if (!held) notFound()
+  const also = besidesTheLook(page, held.draft)
   return (
     <Previewed
       page={held.draft}
@@ -31,6 +32,7 @@ async function Loaded({ params }: Props) {
         <>
           <p className="mr-auto">
             <strong>Not on the site yet.</strong> Changes to “{held.draft.title}” by {held.by}, <When at={held.at.toISOString()} />
+            {also.length > 0 && <span className="block text-muted-foreground">Put live, this also {also.join(', ')}.</span>}
           </p>
           <Link href={`/admin/pages/${page.id}`} className="underline underline-offset-4">
             Edit

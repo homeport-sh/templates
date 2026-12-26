@@ -2,7 +2,7 @@ import { and, desc, eq, sql } from 'drizzle-orm'
 import type { Member } from '@/auth'
 import { database } from '@/db'
 import { pages, pageVersions, waiting, type Page } from '@/db/schema'
-import { cssRefusal, draftRefusal, gone, pageById, savePage, stale, type Draft, type Saved } from './pages'
+import { addressOf, cssRefusal, draftRefusal, gone, pageById, savePage, stale, type Draft, type Saved } from './pages'
 
 // Changes to a page that wait to be put live, and what the page was before.
 //
@@ -29,6 +29,17 @@ const fromKept = ({ publishAt, unpublishAt, ...draft }: KeptDraft): Draft => ({
 export async function waitingFor(id: string): Promise<{ draft: Draft; by: string; at: Date } | null> {
   const [row] = await database().select().from(waiting).where(eq(waiting.pageId, id))
   return row ? { draft: fromKept(row.draft), by: row.by, at: row.at } : null
+}
+
+/** What putting a draft live does that looking at it doesn't show. */
+export function besidesTheLook(page: Page, draft: Draft): string[] {
+  const said: string[] = []
+  if (page.published !== draft.published) said.push(draft.published ? 'shows the page to visitors' : 'takes the page off the site')
+  if (page.slug !== draft.slug) said.push(`moves it from ${addressOf(page.slug)} to ${addressOf(draft.slug)}`)
+  if (page.title !== draft.title) said.push(`changes its title from “${page.title}”`)
+  if (page.description !== draft.description) said.push('changes its search description')
+  if (page.shareImage !== draft.shareImage) said.push('changes its share image')
+  return said
 }
 
 /** One more on the page's version, if it is still the one asked for: visitors see no difference, so no kept copy is dropped. */

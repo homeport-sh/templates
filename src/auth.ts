@@ -16,6 +16,8 @@ export interface Member {
   name: string
   email: string
   roles: string[]
+  /** The AI app acting for them, by name, at /mcp. */
+  via?: string
 }
 
 const base64 = (text: string) => Buffer.from(text, 'base64url')
@@ -47,7 +49,8 @@ export function memberFrom(token: string | null | undefined, jwk = env.HOMEPORT_
     const claims = JSON.parse(base64(body).toString())
     if (typeof claims.exp !== 'number' || claims.exp * 1000 <= now || typeof claims.sub !== 'string') return null
     const name = typeof claims.name === 'string' && claims.name ? claims.name : String(claims.email ?? 'You')
-    return { id: claims.sub, name, email: String(claims.email ?? ''), roles: Array.isArray(claims.roles) ? claims.roles.map(String) : [] }
+    const via = typeof claims.via === 'string' && claims.via ? { via: claims.via } : {}
+    return { id: claims.sub, name, email: String(claims.email ?? ''), roles: Array.isArray(claims.roles) ? claims.roles.map(String) : [], ...via }
   } catch {
     return null
   }
@@ -56,7 +59,7 @@ export function memberFrom(token: string | null | undefined, jwk = env.HOMEPORT_
 // `bun dev` has no edge in front of it: there, you are the member.
 const LOCAL: Member = { id: 'local', name: 'You', email: '', roles: ['owner'] }
 
-/** Who is at /admin, or null. Looked up once per request. */
+/** Who is at /admin, or whose AI app is at /mcp, or null. Looked up once per request. */
 export const currentUser = cache(async (): Promise<Member | null> => {
   if (env.NODE_ENV === 'development' && !env.HOMEPORT_AUTH_PUBLIC_KEY) return LOCAL
   return memberFrom((await headers()).get('homeport-user'))

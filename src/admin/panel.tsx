@@ -1,5 +1,5 @@
 import { eq, inArray } from 'drizzle-orm'
-import { FileText, Image as ImageIcon, Inbox, Mail, Palette } from 'lucide-react'
+import { FileText, Image as ImageIcon, Inbox, Mail, Palette, Sparkles } from 'lucide-react'
 import * as z from 'zod'
 import { fieldErrors } from '@rsc-kit/core/action'
 import Link from '@rsc-kit/core/Link'
@@ -172,8 +172,11 @@ export const panel = definePanel({
   path: '/admin',
   title: env.SITE_TITLE ?? 'Site',
   resources: [pagesResource, signupsResource, messagesResource, imagesResource],
-  // the look of the whole site: src/app/admin/settings/page.tsx
-  nav: [{ label: 'Site settings', href: 'settings', icon: Palette }],
+  // src/app/admin/settings and src/app/admin/connect
+  nav: [
+    { label: 'Site settings', href: 'settings', icon: Palette },
+    { label: 'Connect your AI', href: 'connect', icon: Sparkles },
+  ],
   theme: shadcn,
   authorize: async () => !!(await currentUser()),
   user: currentUser,

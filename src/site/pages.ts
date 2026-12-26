@@ -14,7 +14,7 @@ import { draftOf, toKeep } from './waiting'
 export const HOME = 'home'
 export const SLUG = /^[a-z0-9-]+(\/[a-z0-9-]+)*$/
 /** Addresses the app answers itself. */
-const TAKEN = new Set(['admin', 'api'])
+const TAKEN = new Set(['admin', 'api', 'mcp'])
 /** The posts are the pages under blog/; /blog itself lists them (src/app/blog). */
 export const BLOG = 'blog'
 

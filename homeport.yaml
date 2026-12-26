@@ -32,5 +32,8 @@ queue:
 
 # The admin opens to this app's homeport team alone: homeport signs them in
 # and tells the app who they are (Homeport-User, checked in src/auth.ts).
+# /mcp is where an AI app they connect works on the site (src/mcp): homeport
+# gives it a key of its own once the member allows it.
 protect:
   - /admin
+  - /mcp
